@@ -1,0 +1,198 @@
+Objective
+
+In this lab, you will containerize a simple Python “Hello World” application, push it to Amazon Elastic Container Registry (ECR), and deploy it on Amazon Elastic Container Service (ECS) using AWS Fargate.
+
+Prerequisites
+
+Before starting, ensure that:
+
+The AWS CLI is installed and configured with IAM permissions for:
+
+AmazonEC2ContainerRegistryFullAccess
+
+AmazonECSFullAccess
+
+CloudWatchLogsFullAccess
+
+Docker is installed and running on your system.
+
+You have access to an AWS Account and a default VPC with subnets and security groups.
+
+IAM execution role (ECSExecutionRole) exists.
+If not, create it:
+
+aws iam create-role \
+  --role-name ECSExecutionRole \
+  --assume-role-policy-document file://<(aws iam get-role-policy --role-name AmazonECSTaskExecutionRolePolicy)
+
+Step 1: Create the “Hello World” Docker Application
+
+Create a project directory:
+
+mkdir hello-world-docker
+cd hello-world-docker
+
+
+Create a simple Python application:
+
+echo 'print("Hello, World from Amazon ECS!")' > hello.py
+
+
+Create a Dockerfile:
+
+# Use the official lightweight Python image
+FROM python:3.9-slim
+
+# Set working directory
+WORKDIR /app
+
+# Copy app code
+COPY hello.py .
+
+# Run application
+CMD ["python", "hello.py"]
+
+
+Build the Docker image:
+
+docker build -t hello-world-app .
+
+
+Verify the image:
+
+docker images
+
+Step 2: Create and Push the Image to Amazon ECR
+
+Define environment variables:
+
+export AWS_REGION="ap-southeast-1"
+export AWS_ACCOUNT_ID=$(aws sts get-caller-identity --query Account --output text)
+export ECR_REPO="hello-world-app-$(whoami)"
+
+
+Create an ECR repository:
+
+aws ecr create-repository --repository-name $ECR_REPO
+
+
+Authenticate Docker with ECR:
+
+aws ecr get-login-password --region $AWS_REGION \
+| docker login --username AWS --password-stdin $AWS_ACCOUNT_ID.dkr.ecr.$AWS_REGION.amazonaws.com
+
+
+Tag the image for ECR:
+
+docker tag hello-world-app:latest $AWS_ACCOUNT_ID.dkr.ecr.$AWS_REGION.amazonaws.com/$ECR_REPO:latest
+
+
+Push the image to ECR:
+
+docker push $AWS_ACCOUNT_ID.dkr.ecr.$AWS_REGION.amazonaws.com/$ECR_REPO:latest
+
+Step 3: Create an ECS Cluster
+
+Set the ECS cluster name:
+
+export ECS_CLUSTER="ecs-cluster-$(whoami)"
+
+
+Create the ECS cluster:
+
+aws ecs create-cluster --cluster-name $ECS_CLUSTER
+
+Step 4: Create an ECS Task Definition
+
+Create a task definition file:
+
+cat <<EOF > task-definition.json
+{
+  "family": "hello-world-task-$(whoami)",
+  "networkMode": "awsvpc",
+  "executionRoleArn": "arn:aws:iam::$AWS_ACCOUNT_ID:role/ECSExecutionRole",
+  "containerDefinitions": [
+    {
+      "name": "hello-world-container",
+      "image": "$AWS_ACCOUNT_ID.dkr.ecr.$AWS_REGION.amazonaws.com/$ECR_REPO:latest",
+      "cpu": 256,
+      "memory": 512,
+      "essential": true,
+      "logConfiguration": {
+        "logDriver": "awslogs",
+        "options": {
+          "awslogs-create-group": "true",
+          "awslogs-group": "ecs-hello-world",
+          "awslogs-region": "$AWS_REGION",
+          "awslogs-stream-prefix": "ecs"
+        }
+      }
+    }
+  ],
+  "requiresCompatibilities": ["FARGATE"],
+  "cpu": "256",
+  "memory": "512"
+}
+EOF
+
+
+Register the task definition:
+
+aws ecs register-task-definition --cli-input-json file://task-definition.json
+
+Step 5: Run the Task on ECS
+
+Set networking parameters:
+
+export SUBNET_ID=$(aws ec2 describe-subnets --query 'Subnets[0].SubnetId' --output text)
+export SECURITY_GROUP_ID=$(aws ec2 describe-security-groups --query 'SecurityGroups[0].GroupId' --output text)
+
+
+Run the ECS Fargate task:
+
+aws ecs run-task \
+  --cluster $ECS_CLUSTER \
+  --launch-type FARGATE \
+  --network-configuration "awsvpcConfiguration={subnets=[$SUBNET_ID],securityGroups=[$SECURITY_GROUP_ID],assignPublicIp=ENABLED}" \
+  --task-definition hello-world-task-$(whoami)
+
+
+Verify the task:
+
+Go to the Amazon ECS Console → Clusters → $ECS_CLUSTER → Tasks.
+
+Confirm the task status is Running or Stopped.
+
+Check Logs to view "Hello, World from Amazon ECS!" output from CloudWatch Logs.
+
+Step 6: Cleanup (Best Practice)
+
+To avoid unnecessary costs:
+
+aws ecs delete-cluster --cluster $ECS_CLUSTER
+aws ecr delete-repository --repository-name $ECR_REPO --force
+aws logs delete-log-group --log-group-name ecs-hello-world
+
+Conclusion:
+
+You have successfully:
+
+1. Built a Docker container image
+
+2. Stored it in Amazon ECR
+
+3. Deployed it to Amazon ECS using AWS Fargate
+
+4. Viewed the logs via CloudWatch
+
+Best Practice Notes
+
+1. Always parameterize variables to prevent hardcoding account or region values.
+
+2. Use the ECSExecutionRole with the managed policy AmazonECSTaskExecutionRolePolicy.
+
+3. Apply least privilege to IAM roles.
+
+4. Use version-controlled infrastructure definitions (e.g., task definitions in Git).
+
+5. Regularly clean up unused repositories and clusters to minimize cost.
